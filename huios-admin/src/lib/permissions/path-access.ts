@@ -49,6 +49,7 @@ const pathPermissions: PathPermission[] = [
   { pattern: '/relatorios/avaliacoes', requirement: { kind: 'permission', permission: 'relatorios.visualizar' } },
   { pattern: '/relatorios/presenca', requirement: { kind: 'permission', permission: 'relatorios.visualizar' } },
   { pattern: '/relatorios/provas', requirement: { kind: 'permission', permission: 'relatorios.visualizar' } },
+  { pattern: '/relatorios/alunos-situacao', requirement: { kind: 'permission', permission: 'relatorios.visualizar' } },
   { pattern: '/relatorios/alunos', requirement: { kind: 'permission', permission: 'relatorios.visualizar' } },
   { pattern: '/relatorios/notas', requirement: { kind: 'permission', permission: 'relatorios.visualizar' } },
   { pattern: '/relatorios/eventos', requirement: { kind: 'permission', permission: 'relatorios.visualizar' } },

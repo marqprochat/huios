@@ -30,6 +30,13 @@ const reports = [
     description: 'Visão geral por turma: média, frequência e situação.',
   },
   {
+    href: '/relatorios/alunos-situacao',
+    icon: 'fact_check',
+    color: 'bg-teal-50 text-teal-600',
+    title: 'Situação dos Alunos',
+    description: 'Média geral das notas lançadas e situação financeira por aluno.',
+  },
+  {
     href: '/relatorios/avaliacoes',
     icon: 'rate_review',
     color: 'bg-indigo-50 text-indigo-600',

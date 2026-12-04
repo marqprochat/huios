@@ -113,6 +113,7 @@ test('covers dashboard, operational, report, financial and settings routes', () 
     ['/boletins', 'boletins.visualizar'],
     ['/avaliacoes', 'avaliacoes.visualizar'],
     ['/relatorios/alunos', 'relatorios.visualizar'],
+    ['/relatorios/alunos-situacao', 'relatorios.visualizar'],
     ['/financeiro', 'financeiro.visualizar'],
     ['/financeiro/categorias', 'financeiro.visualizar'],
     ['/financeiro/relatorios', 'financeiro.exportar'],
