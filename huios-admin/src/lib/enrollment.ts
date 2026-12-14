@@ -5,6 +5,8 @@
 import prisma from './prisma';
 import { hashPassword } from './auth';
 import { resolveMonthlyPrice, PriceTier, CoursePriceTiers } from './pricing';
+import { cpfStoredVariants, duplicateCpfMessage, duplicateEmailMessage, ensureStudentAndUserWith } from './student-identity.ts';
+import type { StudentDb, StudentIdentityPerson, StudentMatch, StudentRow } from './student-identity.ts';
 import { CouponEffect, discountedMonthly, redeemCoupon, validateCoupon } from './coupons';
 
 /** Vencimento de mensalidade: sempre dia 10 do mês, independente da data de inscrição. */
@@ -121,85 +123,62 @@ export async function sincronizarPresencas(studentId: string, classId: string): 
   return result.count ?? 0;
 }
 
-/** Garante Student + User(ALUNO). Reaproveita registros existentes por email. */
-export async function ensureStudentAndUser(person: {
-  name: string;
-  email: string;
-  phone?: string | null;
-  cpf?: string | null;
-  familyId?: string | null;
-  churchId?: string | null;
-  churchName?: string | null;
-  // Dados pessoais e de vida cristã (formulário completo de matrícula)
-  birthDate?: Date | null;
-  maritalStatus?: string | null;
-  address?: string | null;
-  conversionTime?: string | null;
-  churchMembershipTime?: string | null;
-  isBaptized?: boolean | null;
-  baptismTime?: string | null;
-}): Promise<{ studentId: string }> {
-  const email = person.email.trim().toLowerCase();
+/** Acesso real ao banco usado por ensureStudentAndUserWith (student-identity.ts). */
+// Campos lidos do aluno existente (perfil atual, para preencher só o que está vazio).
+const studentSelect = {
+  id: true,
+  cpf: true,
+  email: true,
+  phone: true,
+  birthDate: true,
+  maritalStatus: true,
+  address: true,
+  conversionTime: true,
+  churchMembershipTime: true,
+  isBaptized: true,
+  baptismTime: true,
+  churchName: true,
+  churchId: true,
+  familyId: true,
+  userId: true,
+} as const;
 
-  // Campos pessoais/espirituais (só inclui o que veio preenchido).
-  const profileData = {
-    ...(person.phone ? { phone: person.phone } : {}),
-    ...(person.cpf ? { cpf: person.cpf } : {}),
-    ...(person.birthDate ? { birthDate: person.birthDate } : {}),
-    ...(person.maritalStatus ? { maritalStatus: person.maritalStatus } : {}),
-    ...(person.address ? { address: person.address } : {}),
-    ...(person.conversionTime ? { conversionTime: person.conversionTime } : {}),
-    ...(person.churchMembershipTime ? { churchMembershipTime: person.churchMembershipTime } : {}),
-    ...(typeof person.isBaptized === 'boolean' ? { isBaptized: person.isBaptized } : {}),
-    ...(person.baptismTime ? { baptismTime: person.baptismTime } : {}),
-  };
-
-  // Reaproveita aluno existente pelo email.
-  const existing = await prisma.student.findUnique({ where: { email } });
-  if (existing) {
-    await prisma.student.update({
-      where: { id: existing.id },
-      data: {
-        ...profileData,
-        ...(person.familyId ? { familyId: person.familyId } : {}),
-        ...(person.churchId ? { churchId: person.churchId } : {}),
-        ...(person.churchName ? { churchName: person.churchName } : {}),
-      } as any,
+const studentDb: StudentDb = {
+  findStudentByEmail: (email) => prisma.student.findUnique({ where: { email }, select: studentSelect }) as Promise<StudentRow | null>,
+  async findStudentByCpfDigits(digits) {
+    // Cadastros antigos podem ter CPF com máscara e os novos sem (ou o contrário).
+    const found = await prisma.student.findFirst({
+      where: { cpf: { in: cpfStoredVariants(digits) } },
+      select: studentSelect,
     });
-    return { studentId: existing.id };
-  }
+    if (found) return found as StudentRow;
+    // Qualquer outro formato (espaços, pontos soltos...): compara só os dígitos.
+    const rows = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "Student"
+      WHERE regexp_replace("cpf", '[^0-9]', '', 'g') = ${digits}
+      LIMIT 1`;
+    if (!rows[0]) return null;
+    return (await prisma.student.findUnique({ where: { id: rows[0].id }, select: studentSelect })) as StudentRow | null;
+  },
+  async updateStudent(id, data) {
+    await prisma.student.update({ where: { id }, data: data as any });
+  },
+  createStudent: (data) => prisma.student.create({ data: data as any, select: { id: true } }),
+  findUserByEmail: (email) => prisma.user.findUnique({ where: { email }, select: { id: true } }),
+  createUser: (data) =>
+    prisma.user.create({ data: { ...data, role: 'ALUNO', active: true }, select: { id: true } }),
+  async linkUser(studentId, userId) {
+    await prisma.student.update({ where: { id: studentId }, data: { userId } });
+  },
+  hashPassword,
+};
 
-  const student = await prisma.student.create({
-    data: {
-      name: person.name,
-      email,
-      phone: person.phone || null,
-      cpf: person.cpf || null,
-      churchName: person.churchName || null,
-      familyId: person.familyId || null,
-      churchId: person.churchId || null,
-      ...profileData,
-    } as any,
-  });
-
-  // Cria login (senha = CPF só números, ou 'huios123').
-  try {
-    const rawPassword = person.cpf ? person.cpf.replace(/\D/g, '') || 'huios123' : 'huios123';
-    const hashedPw = await hashPassword(rawPassword);
-    const existingUser = await prisma.user.findUnique({ where: { email } });
-    const userId = existingUser
-      ? existingUser.id
-      : (
-          await prisma.user.create({
-            data: { name: person.name, email, password: hashedPw, role: 'ALUNO', active: true },
-          })
-        ).id;
-    await prisma.student.update({ where: { id: student.id }, data: { userId } });
-  } catch (e: any) {
-    console.warn('Não foi possível criar login do aluno:', e?.message);
-  }
-
-  return { studentId: student.id };
+/**
+ * Garante Student + User(ALUNO). Reaproveita o cadastro existente pelo e-mail ou,
+ * se não houver, pelo CPF (ver student-identity.ts).
+ */
+export async function ensureStudentAndUser(person: StudentIdentityPerson): Promise<{ studentId: string; matchedBy: StudentMatch; loginEmailMasked: string | null; hasLogin: boolean }> {
+  return ensureStudentAndUserWith(studentDb, person);
 }
 
 export interface PersonInput {
@@ -241,6 +220,12 @@ export interface EnrollmentResult {
   discountedMonthlyAmount: number;
   appliedCouponCode: string | null;
   transactionIds: string[];
+  /** Como o cadastro do aluno foi achado: pelo e-mail, pelo CPF ou criado agora. */
+  matchedBy: StudentMatch;
+  /** E-mail do cadastro anterior MASCARADO (só quando achado pelo CPF). Nunca o e-mail completo. */
+  loginEmailMasked: string | null;
+  /** false quando o cadastro achado pelo CPF não tem usuário (sem login para indicar). */
+  hasLogin: boolean;
 }
 
 export interface MatriculaResultado {
@@ -257,6 +242,13 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
     include: { course: { include: { coursePrice: true } } },
   });
   if (!courseClass) throw new Error('Turma não encontrada.');
+
+  // Duas pessoas com o mesmo CPF no mesmo envio virariam um aluno só (a segunda sumiria).
+  const duplicateCpf = duplicateCpfMessage(input.people);
+  if (duplicateCpf) throw new Error(duplicateCpf);
+  // O mesmo vale para e-mail repetido (também vira um aluno só).
+  const duplicateEmail = duplicateEmailMessage(input.people);
+  if (duplicateEmail) throw new Error(duplicateEmail);
 
   const cc = courseClass as any;
   if (!input.skipOpenCheck) {
@@ -315,7 +307,7 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
       partnerGroupCount,
     });
 
-    const { studentId } = await ensureStudentAndUser({
+    const { studentId, matchedBy, loginEmailMasked, hasLogin } = await ensureStudentAndUser({
       name: person.name,
       email: person.email,
       phone: person.phone,
@@ -337,7 +329,7 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
     const dup = await prisma.enrollment.findFirst({ where: { studentId, classId: input.classId } });
     if (dup) {
       await sincronizarPresencas(studentId, input.classId);
-      enrollments.push({ enrollmentId: dup.id, studentId, tier, monthlyAmount: amount, discountedMonthlyAmount: amount, appliedCouponCode: null, transactionIds: [] });
+      enrollments.push({ enrollmentId: dup.id, studentId, tier, monthlyAmount: amount, discountedMonthlyAmount: amount, appliedCouponCode: null, transactionIds: [], matchedBy, loginEmailMasked, hasLogin });
       continue;
     }
 
@@ -384,6 +376,9 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
       discountedMonthlyAmount: discountedMonthly(couponEffect, amount, 0),
       appliedCouponCode: couponEffect?.code ?? null,
       transactionIds,
+      matchedBy,
+      loginEmailMasked,
+      hasLogin,
     });
   }
 

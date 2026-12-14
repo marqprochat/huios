@@ -7,6 +7,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { createEnrollmentCharge } from '@/app/financeiro/actions';
 import { sincronizarPresencas } from '@/lib/enrollment';
+import { friendlyDbErrorMessage } from '@/lib/student-identity';
 import { requirePermission } from '@/lib/permissions/server';
 
 interface ClassWithRelations {
@@ -130,9 +131,9 @@ export async function createAluno(prevState: any, formData: FormData) {
     } catch (error: any) {
         console.error("ERRO AO CRIAR ALUNO:", error);
         if (error.code === 'P2002') {
-            return { success: false, message: 'Este e-mail já está em uso.' };
+            return { success: false, message: friendlyDbErrorMessage(error) ?? 'Este e-mail já está em uso.' };
         }
-        return { success: false, message: 'Erro ao criar aluno: ' + error.message };
+        return { success: false, message: friendlyDbErrorMessage(error) ?? 'Erro ao criar aluno: ' + error.message };
     }
 }
 
@@ -210,9 +211,9 @@ export async function updateAluno(id: string, prevState: any, formData: FormData
     } catch (error: any) {
         console.error("ERRO AO ATUALIZAR ALUNO:", error);
         if (error.code === 'P2002') {
-            return { success: false, message: 'Este e-mail já está em uso.' };
+            return { success: false, message: friendlyDbErrorMessage(error) ?? 'Este e-mail já está em uso.' };
         }
-        return { success: false, message: 'Erro ao atualizar aluno: ' + error.message };
+        return { success: false, message: friendlyDbErrorMessage(error) ?? 'Erro ao atualizar aluno: ' + error.message };
     }
 }
 

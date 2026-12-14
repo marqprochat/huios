@@ -46,6 +46,12 @@ interface Person {
 
 interface SummaryItem {
   studentName: string;
+  /** Como o cadastro foi achado; 'cpf' = já existia com outro e-mail. */
+  matchedBy?: 'email' | 'cpf' | 'new';
+  /** E-mail do cadastro anterior, mascarado (ex.: m***@g***.com). */
+  loginEmailMasked?: string | null;
+  /** false = cadastro anterior sem acesso ao portal (não há e-mail de login para indicar). */
+  hasLogin?: boolean;
   tier: string;
   monthlyAmount: number;
   discountedMonthlyAmount: number;
@@ -221,6 +227,8 @@ export function MatriculaForm({ turmas, church }: { turmas: Turma[]; church?: Ch
 
   if (summary) {
     const temTaxa = summary.some(s => s.enrollmentFeeTransactionId);
+    // Alunos que já tinham cadastro (achados pelo CPF) entram com o e-mail do cadastro anterior.
+    const reaproveitados = summary.filter(s => s.matchedBy === 'cpf');
     return (
       <div className="space-y-4">
         <div className="text-center">
@@ -290,6 +298,26 @@ export function MatriculaForm({ turmas, church }: { turmas: Turma[]; church?: Ch
             usando seu <strong>e-mail</strong> e a senha é o seu <strong>CPF</strong>. Lá dentro você poderá
             acessar e pagar {temTaxa ? 'a taxa de matrícula e as mensalidades' : 'as mensalidades'} quando quiser.
           </p>
+          {reaproveitados.length > 0 && (
+            <div className="mt-2 rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800 space-y-1">
+              <p className="font-bold">Atenção: você já tinha cadastro com outro e-mail.</p>
+              {reaproveitados.map((s, i) => (
+                <p key={i}>
+                  {reaproveitados.length > 1 ? <strong>{s.studentName}: </strong> : null}
+                  {s.hasLogin === false ? (
+                    <>Seu cadastro anterior ainda não tem acesso ao portal. Procure a secretaria para ativar o seu acesso.</>
+                  ) : (
+                    <>
+                      Para entrar no portal, use o e-mail do cadastro anterior
+                      {s.loginEmailMasked ? <> (<strong>{s.loginEmailMasked}</strong>)</> : null}, e não o e-mail que você digitou agora.
+                      A senha continua sendo o seu CPF.
+                    </>
+                  )}
+                </p>
+              ))}
+              {reaproveitados.some(s => s.hasLogin !== false) && <p>Se não lembra o e-mail antigo, procure a secretaria.</p>}
+            </div>
+          )}
         </div>
       </div>
     );
