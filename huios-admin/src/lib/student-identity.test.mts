@@ -5,6 +5,7 @@ import {
   cpfDigits,
   cpfStoredVariants,
   duplicateCpfMessage,
+  duplicateEmailMessage,
   ensureStudentAndUserWith,
   friendlyDbErrorMessage,
   maskEmail,
@@ -95,7 +96,7 @@ test('mesmo e-mail reaproveita o aluno e atualiza o perfil', async () => {
     { id: 'a1', email: 'maria@novo.com', cpf: '123.456.789-09', phone: '(11) 1111-1111' },
   ]);
   const r = await ensureStudentAndUserWith(db, person({ phone: '(11) 98888-7777' }));
-  assert.deepEqual(r, { studentId: 'a1', matchedBy: 'email', loginEmailMasked: null });
+  assert.deepEqual(r, { studentId: 'a1', matchedBy: 'email', loginEmailMasked: null, hasLogin: true });
   assert.equal(students.length, 1);
   assert.equal(students[0].phone, '(11) 98888-7777');
 });
@@ -106,7 +107,7 @@ test('REGRESSÃO: mesmo CPF com e-mail diferente reaproveita o aluno antigo, sem
     [{ id: 'u0', email: 'maria@antigo.com' }]
   );
   const r = await ensureStudentAndUserWith(db, person({ email: 'Maria@Novo.com', address: 'Rua Nova, 10' }));
-  assert.deepEqual(r, { studentId: 'a1', matchedBy: 'cpf', loginEmailMasked: 'm***@a***.com' });
+  assert.deepEqual(r, { studentId: 'a1', matchedBy: 'cpf', loginEmailMasked: 'm***@a***.com', hasLogin: true });
   assert.equal(students.length, 1, 'não cria outro Student');
   assert.equal(userRows.length, 1, 'não cria outro login');
   assert.equal(students[0].email, 'maria@antigo.com', 'e-mail (login) do cadastro antigo preservado');
@@ -144,7 +145,7 @@ test('e-mail de um aluno e CPF de OUTRO: não grava o CPF conflitante e não que
     { id: 'a2', email: 'outra@x.com', cpf: '123.456.789-09' },
   ]);
   const r = await ensureStudentAndUserWith(db, person({ phone: '(11) 97777-6666' }));
-  assert.deepEqual(r, { studentId: 'a1', matchedBy: 'email', loginEmailMasked: null });
+  assert.deepEqual(r, { studentId: 'a1', matchedBy: 'email', loginEmailMasked: null, hasLogin: true });
   assert.equal(students[0].cpf, null, 'CPF de outro aluno não é gravado');
   assert.equal(students[0].phone, '(11) 97777-6666', 'demais dados seguem atualizando');
   assert.equal(students[1].cpf, '123.456.789-09');
@@ -244,22 +245,42 @@ test('RISCO A: achado só pelo CPF, nenhum campo já preenchido é sobrescrito (
   assert.equal(s.baptismTime, '3 anos');
 });
 
-test('RISCO A: achado só pelo CPF, campos vazios são preenchidos (família e igreja inclusive)', async () => {
+test('RISCO A: achado só pelo CPF, campos de perfil vazios são preenchidos', async () => {
   const { db, students } = createFakeDb([
     { id: 'a1', name: 'Maria', email: 'maria@antigo.com', cpf: '123.456.789-09', phone: null, address: '  ' },
   ]);
-  await ensureStudentAndUserWith(
-    db,
-    person({ phone: '(11) 98888-7777', address: 'Rua Nova, 10', familyId: 'f1', churchId: 'c1', churchName: 'Conviva', isBaptized: true })
-  );
+  await ensureStudentAndUserWith(db, person({ phone: '(11) 98888-7777', address: 'Rua Nova, 10', maritalStatus: 'CASADO' }));
   const s = students[0];
   assert.equal(s.phone, '(11) 98888-7777');
   assert.equal(s.address, 'Rua Nova, 10');
-  assert.equal(s.familyId, 'f1');
-  assert.equal(s.churchId, 'c1');
-  assert.equal(s.churchName, 'Conviva');
-  assert.equal(s.isBaptized, true, 'false (padrão do banco) conta como vazio');
+  assert.equal(s.maritalStatus, 'CASADO');
   assert.equal(s.email, 'maria@antigo.com');
+});
+
+test('RISCO A2: achado só pelo CPF, NUNCA grava família, igreja nem batismo, mesmo vazios', async () => {
+  const { db, students } = createFakeDb([
+    { id: 'a1', name: 'Maria', email: 'maria@antigo.com', cpf: '123.456.789-09', familyId: null, churchId: null, churchName: null, isBaptized: false, baptismTime: null },
+  ]);
+  const r = await ensureStudentAndUserWith(
+    db,
+    person({ familyId: 'f-estranho', churchId: 'c1', churchName: 'Conviva', isBaptized: true, baptismTime: '2 anos' })
+  );
+  assert.equal(r.matchedBy, 'cpf');
+  const s = students[0];
+  assert.equal(s.familyId, null);
+  assert.equal(s.churchId, null);
+  assert.equal(s.churchName, null);
+  assert.equal(s.isBaptized, false);
+  assert.equal(s.baptismTime, null);
+});
+
+test('RISCO A2: o caminho por e-mail continua gravando família, igreja e batismo como antes', async () => {
+  const { db, students } = createFakeDb([{ id: 'a1', name: 'Maria', email: 'maria@novo.com', cpf: '123.456.789-09' }]);
+  await ensureStudentAndUserWith(db, person({ familyId: 'f1', churchId: 'c1', churchName: 'Conviva', isBaptized: true }));
+  assert.equal(students[0].familyId, 'f1');
+  assert.equal(students[0].churchId, 'c1');
+  assert.equal(students[0].churchName, 'Conviva');
+  assert.equal(students[0].isBaptized, true);
 });
 
 test('RISCO A: o caminho por e-mail continua atualizando o perfil como antes', async () => {
@@ -281,7 +302,10 @@ test('onlyEmptyFields: só deixa passar o que está vazio no cadastro', () => {
 // ---- Risco B: indicação de login mascarada ----
 
 test('RISCO B: achado pelo CPF devolve o e-mail do login mascarado, nunca o completo', async () => {
-  const { db } = createFakeDb([{ id: 'a1', email: 'maria.silva@gmail.com', cpf: '123.456.789-09' }]);
+  const { db } = createFakeDb(
+    [{ id: 'a1', email: 'maria.silva@gmail.com', cpf: '123.456.789-09', userId: 'u0' }],
+    [{ id: 'u0', email: 'maria.silva@gmail.com' }]
+  );
   const r = await ensureStudentAndUserWith(db, person());
   assert.equal(r.matchedBy, 'cpf');
   assert.equal(r.loginEmailMasked, 'm***@g***.com');
@@ -319,4 +343,36 @@ test('FAMÍLIA: CPFs diferentes, vazios ou incompletos não disparam o erro', ()
   assert.equal(duplicateCpfMessage([{ cpf: '123.456.789-09' }, { cpf: '111.444.777-35' }]), null);
   assert.equal(duplicateCpfMessage([{ cpf: '' }, { cpf: null }, {}]), null);
   assert.equal(duplicateCpfMessage([{ cpf: '123' }, { cpf: '123' }]), null);
+});
+
+// ---- E-mail repetido no mesmo formulário ----
+
+test('E-MAIL REPETIDO: duas pessoas com o mesmo e-mail (espaços e maiúsculas ignorados) viram erro claro', () => {
+  const msg = duplicateEmailMessage([{ email: 'pai@x.com' }, { email: '  Pai@X.com ' }]);
+  assert.ok(msg);
+  assert.match(msg!, /E-mail repetido/);
+});
+
+test('E-MAIL REPETIDO: e-mails diferentes ou vazios não disparam o erro', () => {
+  assert.equal(duplicateEmailMessage([{ email: 'pai@x.com' }, { email: 'filho@x.com' }]), null);
+  assert.equal(duplicateEmailMessage([{ email: '' }, { email: null }, {}]), null);
+});
+
+// ---- Aluno antigo sem login ----
+
+test('SEM LOGIN: achado pelo CPF e sem usuário, não indica e-mail de login (hasLogin=false)', async () => {
+  const { db, students, userRows } = createFakeDb([{ id: 'a1', email: 'maria@antigo.com', cpf: '123.456.789-09' }]);
+  const r = await ensureStudentAndUserWith(db, person());
+  assert.equal(r.matchedBy, 'cpf');
+  assert.equal(r.hasLogin, false);
+  assert.equal(r.loginEmailMasked, null);
+  assert.equal(userRows.length, 0, 'não cria login para cadastro existente');
+  assert.equal(students[0].userId, undefined);
+});
+
+test('SEM LOGIN: usuário existente com o e-mail do cadastro (sem vínculo) também conta como login', async () => {
+  const { db } = createFakeDb([{ id: 'a1', email: 'maria@antigo.com', cpf: '123.456.789-09' }], [{ id: 'u9', email: 'maria@antigo.com' }]);
+  const r = await ensureStudentAndUserWith(db, person());
+  assert.equal(r.hasLogin, true);
+  assert.equal(r.loginEmailMasked, 'm***@a***.com');
 });

@@ -5,7 +5,7 @@
 import prisma from './prisma';
 import { hashPassword } from './auth';
 import { resolveMonthlyPrice, PriceTier, CoursePriceTiers } from './pricing';
-import { cpfStoredVariants, duplicateCpfMessage, ensureStudentAndUserWith } from './student-identity.ts';
+import { cpfStoredVariants, duplicateCpfMessage, duplicateEmailMessage, ensureStudentAndUserWith } from './student-identity.ts';
 import type { StudentDb, StudentIdentityPerson, StudentMatch, StudentRow } from './student-identity.ts';
 import { CouponEffect, discountedMonthly, redeemCoupon, validateCoupon } from './coupons';
 
@@ -140,6 +140,7 @@ const studentSelect = {
   churchName: true,
   churchId: true,
   familyId: true,
+  userId: true,
 } as const;
 
 const studentDb: StudentDb = {
@@ -176,7 +177,7 @@ const studentDb: StudentDb = {
  * Garante Student + User(ALUNO). Reaproveita o cadastro existente pelo e-mail ou,
  * se não houver, pelo CPF (ver student-identity.ts).
  */
-export async function ensureStudentAndUser(person: StudentIdentityPerson): Promise<{ studentId: string; matchedBy: StudentMatch; loginEmailMasked: string | null }> {
+export async function ensureStudentAndUser(person: StudentIdentityPerson): Promise<{ studentId: string; matchedBy: StudentMatch; loginEmailMasked: string | null; hasLogin: boolean }> {
   return ensureStudentAndUserWith(studentDb, person);
 }
 
@@ -223,6 +224,8 @@ export interface EnrollmentResult {
   matchedBy: StudentMatch;
   /** E-mail do cadastro anterior MASCARADO (só quando achado pelo CPF). Nunca o e-mail completo. */
   loginEmailMasked: string | null;
+  /** false quando o cadastro achado pelo CPF não tem usuário (sem login para indicar). */
+  hasLogin: boolean;
 }
 
 export interface MatriculaResultado {
@@ -243,6 +246,9 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
   // Duas pessoas com o mesmo CPF no mesmo envio virariam um aluno só (a segunda sumiria).
   const duplicateCpf = duplicateCpfMessage(input.people);
   if (duplicateCpf) throw new Error(duplicateCpf);
+  // O mesmo vale para e-mail repetido (também vira um aluno só).
+  const duplicateEmail = duplicateEmailMessage(input.people);
+  if (duplicateEmail) throw new Error(duplicateEmail);
 
   const cc = courseClass as any;
   if (!input.skipOpenCheck) {
@@ -301,7 +307,7 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
       partnerGroupCount,
     });
 
-    const { studentId, matchedBy, loginEmailMasked } = await ensureStudentAndUser({
+    const { studentId, matchedBy, loginEmailMasked, hasLogin } = await ensureStudentAndUser({
       name: person.name,
       email: person.email,
       phone: person.phone,
@@ -323,7 +329,7 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
     const dup = await prisma.enrollment.findFirst({ where: { studentId, classId: input.classId } });
     if (dup) {
       await sincronizarPresencas(studentId, input.classId);
-      enrollments.push({ enrollmentId: dup.id, studentId, tier, monthlyAmount: amount, discountedMonthlyAmount: amount, appliedCouponCode: null, transactionIds: [], matchedBy, loginEmailMasked });
+      enrollments.push({ enrollmentId: dup.id, studentId, tier, monthlyAmount: amount, discountedMonthlyAmount: amount, appliedCouponCode: null, transactionIds: [], matchedBy, loginEmailMasked, hasLogin });
       continue;
     }
 
@@ -372,6 +378,7 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
       transactionIds,
       matchedBy,
       loginEmailMasked,
+      hasLogin,
     });
   }
 

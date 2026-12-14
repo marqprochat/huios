@@ -51,6 +51,7 @@ export async function POST(request: Request) {
       studentName: string;
       matchedBy: 'email' | 'cpf' | 'new';
       loginEmailMasked: string | null;
+      hasLogin: boolean;
       tier: string;
       monthlyAmount: number;
       discountedMonthlyAmount: number;
@@ -69,6 +70,7 @@ export async function POST(request: Request) {
         studentName: people[i]?.name?.trim() ?? '',
         matchedBy: en.matchedBy,
         loginEmailMasked: en.matchedBy === 'cpf' ? en.loginEmailMasked : null,
+        hasLogin: en.matchedBy === 'cpf' ? en.hasLogin : true,
         tier: en.tier,
         monthlyAmount: en.monthlyAmount,
         discountedMonthlyAmount: en.discountedMonthlyAmount,

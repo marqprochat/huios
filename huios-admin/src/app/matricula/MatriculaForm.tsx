@@ -50,6 +50,8 @@ interface SummaryItem {
   matchedBy?: 'email' | 'cpf' | 'new';
   /** E-mail do cadastro anterior, mascarado (ex.: m***@g***.com). */
   loginEmailMasked?: string | null;
+  /** false = cadastro anterior sem acesso ao portal (não há e-mail de login para indicar). */
+  hasLogin?: boolean;
   tier: string;
   monthlyAmount: number;
   discountedMonthlyAmount: number;
@@ -302,12 +304,18 @@ export function MatriculaForm({ turmas, church }: { turmas: Turma[]; church?: Ch
               {reaproveitados.map((s, i) => (
                 <p key={i}>
                   {reaproveitados.length > 1 ? <strong>{s.studentName}: </strong> : null}
-                  Para entrar no portal, use o e-mail do cadastro anterior
-                  {s.loginEmailMasked ? <> (<strong>{s.loginEmailMasked}</strong>)</> : null}, e não o e-mail que você digitou agora.
-                  A senha continua sendo o seu CPF.
+                  {s.hasLogin === false ? (
+                    <>Seu cadastro anterior ainda não tem acesso ao portal. Procure a secretaria para ativar o seu acesso.</>
+                  ) : (
+                    <>
+                      Para entrar no portal, use o e-mail do cadastro anterior
+                      {s.loginEmailMasked ? <> (<strong>{s.loginEmailMasked}</strong>)</> : null}, e não o e-mail que você digitou agora.
+                      A senha continua sendo o seu CPF.
+                    </>
+                  )}
                 </p>
               ))}
-              <p>Se não lembra o e-mail antigo, procure a secretaria.</p>
+              {reaproveitados.some(s => s.hasLogin !== false) && <p>Se não lembra o e-mail antigo, procure a secretaria.</p>}
             </div>
           )}
         </div>

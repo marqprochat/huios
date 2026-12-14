@@ -42,6 +42,7 @@ export interface StudentRow {
   churchName?: string | null;
   churchId?: string | null;
   familyId?: string | null;
+  userId?: string | null;
 }
 
 /** Acesso ao banco que a lógica precisa (a produção usa o Prisma). */
@@ -87,6 +88,9 @@ export function maskEmail(email: string | null | undefined): string | null {
   return `${local[0]}***@${host[0]}***${tld}`;
 }
 
+/** Campos que o caminho por CPF nunca grava no cadastro existente, mesmo se estiverem vazios. */
+const CPF_PATH_NEVER_WRITE = ['familyId', 'churchId', 'churchName', 'isBaptized', 'baptismTime'] as const;
+
 /** Valores vazios do cadastro: null, undefined, texto em branco ou boolean false. */
 function isEmptyValue(value: unknown): boolean {
   if (value === null || value === undefined) return true;
@@ -102,6 +106,24 @@ export function onlyEmptyFields(existing: StudentRow, data: Record<string, unkno
     if (isEmptyValue((existing as unknown as Record<string, unknown>)[key])) out[key] = value;
   }
   return out;
+}
+
+/**
+ * Procura e-mail repetido entre as pessoas do mesmo formulário (a segunda pessoa viraria o
+ * mesmo aluno da primeira, sobrescrevendo CPF/telefone e saindo com uma matrícula só).
+ * Compara sem espaços e sem diferença de maiúsculas. Devolve a mensagem de erro ou null.
+ */
+export function duplicateEmailMessage(people: { email?: string | null }[]): string | null {
+  const seen = new Set<string>();
+  for (const p of people) {
+    const e = (p.email ?? '').trim().toLowerCase();
+    if (!e) continue;
+    if (seen.has(e)) {
+      return 'E-mail repetido no formulário: cada pessoa precisa ter o seu próprio e-mail. Confira os dados e tente de novo.';
+    }
+    seen.add(e);
+  }
+  return null;
 }
 
 /**
@@ -134,7 +156,7 @@ export function duplicateCpfMessage(people: { cpf?: string | null }[]): string |
 export async function ensureStudentAndUserWith(
   db: StudentDb,
   person: StudentIdentityPerson
-): Promise<{ studentId: string; matchedBy: StudentMatch; loginEmailMasked: string | null }> {
+): Promise<{ studentId: string; matchedBy: StudentMatch; loginEmailMasked: string | null; hasLogin: boolean }> {
   const email = person.email.trim().toLowerCase();
   const digits = cpfDigits(person.cpf);
 
@@ -162,17 +184,19 @@ export async function ensureStudentAndUserWith(
     if (matchedBy === 'cpf') {
       // Achado justamente pelo CPF: já tem esse CPF, não precisa regravar.
       delete profileData.cpf;
-      // Sem prova de que é o dono do cadastro: só completa o que está vazio.
-      await db.updateStudent(
-        existing.id,
-        onlyEmptyFields(existing, {
-          ...profileData,
-          ...(person.familyId ? { familyId: person.familyId } : {}),
-          ...(person.churchId ? { churchId: person.churchId } : {}),
-          ...(person.churchName ? { churchName: person.churchName } : {}),
-        })
-      );
-      return { studentId: existing.id, matchedBy, loginEmailMasked: maskEmail(existing.email) };
+      // Sem prova de que é o dono do cadastro: só completa o que está vazio e NUNCA grava
+      // vínculo (família, igreja) nem situação espiritual (batismo) no cadastro dele.
+      // O preço de família/igreja da nova matrícula não depende disto (vem do formulário).
+      for (const key of CPF_PATH_NEVER_WRITE) delete profileData[key];
+      await db.updateStudent(existing.id, onlyEmptyFields(existing, profileData));
+      // Quem não tem usuário (aluno antigo sem login) não tem e-mail de acesso para indicar.
+      const hasLogin = !!existing.userId || !!(existing.email && (await db.findUserByEmail(existing.email)));
+      return {
+        studentId: existing.id,
+        matchedBy,
+        loginEmailMasked: hasLogin ? maskEmail(existing.email) : null,
+        hasLogin,
+      };
     }
     if (digits) {
       // Achado pelo e-mail: só grava o CPF se não for de outro aluno.
@@ -190,7 +214,7 @@ export async function ensureStudentAndUserWith(
       ...(person.churchId ? { churchId: person.churchId } : {}),
       ...(person.churchName ? { churchName: person.churchName } : {}),
     });
-    return { studentId: existing.id, matchedBy, loginEmailMasked: null };
+    return { studentId: existing.id, matchedBy, loginEmailMasked: null, hasLogin: true };
   }
 
   const student = await db.createStudent({
@@ -217,7 +241,7 @@ export async function ensureStudentAndUserWith(
     console.warn('Não foi possível criar login do aluno:', e instanceof Error ? e.message : e);
   }
 
-  return { studentId: student.id, matchedBy: 'new', loginEmailMasked: null };
+  return { studentId: student.id, matchedBy: 'new', loginEmailMasked: null, hasLogin: true };
 }
 
 /** Pedaços do erro do Prisma que importam; evita depender do tipo do Prisma. */
