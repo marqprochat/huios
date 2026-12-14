@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { matricularGrupo, PersonInput } from '@/lib/enrollment';
+import { friendlyDbErrorMessage } from '@/lib/student-identity';
 
 export const dynamic = 'force-dynamic';
 
@@ -75,6 +76,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: true, summary });
   } catch (error: any) {
     console.error('Erro na matrícula pública:', error);
-    return NextResponse.json({ error: error.message || 'Erro ao processar matrícula.' }, { status: 400 });
+    // Erros do banco (ex.: P2002) viram mensagem amigável; o texto cru do Prisma nunca vai para a tela.
+    const message = friendlyDbErrorMessage(error) ?? error?.message ?? 'Erro ao processar matrícula.';
+    return NextResponse.json({ error: message }, { status: 400 });
   }
 }
