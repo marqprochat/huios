@@ -5,8 +5,8 @@
 import prisma from './prisma';
 import { hashPassword } from './auth';
 import { resolveMonthlyPrice, PriceTier, CoursePriceTiers } from './pricing';
-import { cpfStoredVariants, ensureStudentAndUserWith } from './student-identity.ts';
-import type { StudentDb, StudentIdentityPerson, StudentMatch } from './student-identity.ts';
+import { cpfStoredVariants, duplicateCpfMessage, ensureStudentAndUserWith } from './student-identity.ts';
+import type { StudentDb, StudentIdentityPerson, StudentMatch, StudentRow } from './student-identity.ts';
 import { CouponEffect, discountedMonthly, redeemCoupon, validateCoupon } from './coupons';
 
 /** Vencimento de mensalidade: sempre dia 10 do mês, independente da data de inscrição. */
@@ -124,21 +124,40 @@ export async function sincronizarPresencas(studentId: string, classId: string): 
 }
 
 /** Acesso real ao banco usado por ensureStudentAndUserWith (student-identity.ts). */
+// Campos lidos do aluno existente (perfil atual, para preencher só o que está vazio).
+const studentSelect = {
+  id: true,
+  cpf: true,
+  email: true,
+  phone: true,
+  birthDate: true,
+  maritalStatus: true,
+  address: true,
+  conversionTime: true,
+  churchMembershipTime: true,
+  isBaptized: true,
+  baptismTime: true,
+  churchName: true,
+  churchId: true,
+  familyId: true,
+} as const;
+
 const studentDb: StudentDb = {
-  findStudentByEmail: (email) => prisma.student.findUnique({ where: { email }, select: { id: true, cpf: true } }),
+  findStudentByEmail: (email) => prisma.student.findUnique({ where: { email }, select: studentSelect }) as Promise<StudentRow | null>,
   async findStudentByCpfDigits(digits) {
     // Cadastros antigos podem ter CPF com máscara e os novos sem (ou o contrário).
     const found = await prisma.student.findFirst({
       where: { cpf: { in: cpfStoredVariants(digits) } },
-      select: { id: true, cpf: true },
+      select: studentSelect,
     });
-    if (found) return found;
+    if (found) return found as StudentRow;
     // Qualquer outro formato (espaços, pontos soltos...): compara só os dígitos.
-    const rows = await prisma.$queryRaw<{ id: string; cpf: string | null }[]>`
-      SELECT "id", "cpf" FROM "Student"
+    const rows = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "Student"
       WHERE regexp_replace("cpf", '[^0-9]', '', 'g') = ${digits}
       LIMIT 1`;
-    return rows[0] ?? null;
+    if (!rows[0]) return null;
+    return (await prisma.student.findUnique({ where: { id: rows[0].id }, select: studentSelect })) as StudentRow | null;
   },
   async updateStudent(id, data) {
     await prisma.student.update({ where: { id }, data: data as any });
@@ -157,7 +176,7 @@ const studentDb: StudentDb = {
  * Garante Student + User(ALUNO). Reaproveita o cadastro existente pelo e-mail ou,
  * se não houver, pelo CPF (ver student-identity.ts).
  */
-export async function ensureStudentAndUser(person: StudentIdentityPerson): Promise<{ studentId: string; matchedBy: StudentMatch }> {
+export async function ensureStudentAndUser(person: StudentIdentityPerson): Promise<{ studentId: string; matchedBy: StudentMatch; loginEmailMasked: string | null }> {
   return ensureStudentAndUserWith(studentDb, person);
 }
 
@@ -200,6 +219,10 @@ export interface EnrollmentResult {
   discountedMonthlyAmount: number;
   appliedCouponCode: string | null;
   transactionIds: string[];
+  /** Como o cadastro do aluno foi achado: pelo e-mail, pelo CPF ou criado agora. */
+  matchedBy: StudentMatch;
+  /** E-mail do cadastro anterior MASCARADO (só quando achado pelo CPF). Nunca o e-mail completo. */
+  loginEmailMasked: string | null;
 }
 
 export interface MatriculaResultado {
@@ -216,6 +239,10 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
     include: { course: { include: { coursePrice: true } } },
   });
   if (!courseClass) throw new Error('Turma não encontrada.');
+
+  // Duas pessoas com o mesmo CPF no mesmo envio virariam um aluno só (a segunda sumiria).
+  const duplicateCpf = duplicateCpfMessage(input.people);
+  if (duplicateCpf) throw new Error(duplicateCpf);
 
   const cc = courseClass as any;
   if (!input.skipOpenCheck) {
@@ -274,7 +301,7 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
       partnerGroupCount,
     });
 
-    const { studentId } = await ensureStudentAndUser({
+    const { studentId, matchedBy, loginEmailMasked } = await ensureStudentAndUser({
       name: person.name,
       email: person.email,
       phone: person.phone,
@@ -296,7 +323,7 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
     const dup = await prisma.enrollment.findFirst({ where: { studentId, classId: input.classId } });
     if (dup) {
       await sincronizarPresencas(studentId, input.classId);
-      enrollments.push({ enrollmentId: dup.id, studentId, tier, monthlyAmount: amount, discountedMonthlyAmount: amount, appliedCouponCode: null, transactionIds: [] });
+      enrollments.push({ enrollmentId: dup.id, studentId, tier, monthlyAmount: amount, discountedMonthlyAmount: amount, appliedCouponCode: null, transactionIds: [], matchedBy, loginEmailMasked });
       continue;
     }
 
@@ -343,6 +370,8 @@ export async function matricularGrupo(input: MatricularGrupoInput): Promise<Matr
       discountedMonthlyAmount: discountedMonthly(couponEffect, amount, 0),
       appliedCouponCode: couponEffect?.code ?? null,
       transactionIds,
+      matchedBy,
+      loginEmailMasked,
     });
   }
 

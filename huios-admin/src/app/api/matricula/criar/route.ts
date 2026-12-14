@@ -49,6 +49,8 @@ export async function POST(request: Request) {
     // houver) como a cobrança a pagar agora; as mensalidades ficam para o portal.
     const summary = [] as {
       studentName: string;
+      matchedBy: 'email' | 'cpf' | 'new';
+      loginEmailMasked: string | null;
       tier: string;
       monthlyAmount: number;
       discountedMonthlyAmount: number;
@@ -56,14 +58,17 @@ export async function POST(request: Request) {
       enrollmentFeeTransactionId: string | null;
       enrollmentFeeAmount: number | null;
     }[];
-    for (const en of result.enrollments) {
-      const student = await prisma.student.findUnique({ where: { id: en.studentId }, select: { name: true } });
+    // Os resultados vêm na mesma ordem das pessoas enviadas. O nome mostrado é o que a pessoa
+    // digitou: a resposta pública nunca devolve dados do cadastro existente (LGPD).
+    for (const [i, en] of result.enrollments.entries()) {
       const feeTx = await (prisma as any).financialTransaction.findFirst({
         where: { enrollmentId: en.enrollmentId, description: { startsWith: 'Taxa de matrícula' } },
         select: { id: true, amount: true },
       });
       summary.push({
-        studentName: student?.name ?? '',
+        studentName: people[i]?.name?.trim() ?? '',
+        matchedBy: en.matchedBy,
+        loginEmailMasked: en.matchedBy === 'cpf' ? en.loginEmailMasked : null,
         tier: en.tier,
         monthlyAmount: en.monthlyAmount,
         discountedMonthlyAmount: en.discountedMonthlyAmount,
